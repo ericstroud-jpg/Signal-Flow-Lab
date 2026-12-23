@@ -236,7 +236,7 @@ const nodeColor={folder:'#f4d58a',vca:C.control,broken:C.danger,input:C.input,au
 const effectSignatures={
  'EQ3 7-Band':{shape:'smooth wave',meaning:'EQ adjusts the balance of frequencies.',offset:u=>5*Math.sin(2*Math.PI*u)},
  'Dyn3 Comp':{shape:'rounded, compressed pulses',meaning:'Compression reduces dynamic range.',offset:u=>4*Math.tanh(3*Math.sin(2*Math.PI*u))},
- 'D-Verb':{shape:'soft ripple with a glow',meaning:'Reverb adds a sense of space and decay.',offset:u=>3*Math.sin(4*Math.PI*u)},
+ 'D-Verb':{shape:'soft glow',meaning:'Reverb adds a sense of space and decay.',offset:u=>0},
  'Delay':{shape:'paired echo bumps',meaning:'Delay adds time-shifted repetitions.',offset:u=>5*Math.exp(-(((u-.22)/.11)**2))+3*Math.exp(-(((u-.57)/.11)**2))},
  'Trim':{shape:'stepped line',meaning:'Trim adjusts signal gain.',offset:u=>u<.25?-3:u<.5?0:u<.75?3:0},
  'Limiter':{shape:'flat-topped zigzag',meaning:'A limiter restricts peaks.',offset:u=>5*Math.max(-.65,Math.min(.65,4*Math.abs(u-.5)-1))}
@@ -244,6 +244,7 @@ const effectSignatures={
 function activeInserts(t){return (t?.fx||[]).filter(f=>f.on&&effectSignatures[f.name]).map(f=>f.name);}
 function edgeEffects(e){return e.level>1e-7&&!e.feedback&&!e.broken&&!e.control?activeInserts(getTrack(e.from)):[];}
 function warpEffectPath(d,effects){
+ effects=effects.filter(name=>name!=='D-Verb');
  if(!effects.length)return d;
  const probe=svgEl('path',{d});
  const len=probe.getTotalLength();
@@ -334,7 +335,7 @@ function describeFlow(g){
  const box=$('flowText');box.replaceChildren();
  const line=(kind,label,detail)=>{const div=document.createElement('div');div.className='flow-line';div.style.color=C[kind];const strong=document.createElement('strong');strong.textContent=label+' ';const span=document.createElement('span');span.textContent=detail;div.append(strong,span);box.append(div);};
  const name=id=>g.nodes.get(id).label;
- if(g.edges.some(e=>e.effects?.length))line('input','Reading effect shapes:','Each warped line marks active inserts on the channel it leaves. Multiple inserts combine their shapes. These are visual symbols, not measured waveforms; downstream straight lines can still carry previously processed audio. Bypassed inserts and silent paths do not warp.');
+ if(g.edges.some(e=>e.effects?.length))line('input','Reading effect shapes:','Warped or glowing lines mark active inserts on the channel they leave. Multiple inserts combine their visual signatures; reverb adds only a glow. These are visual symbols, not measured waveforms; downstream straight lines can still carry previously processed audio. Bypassed inserts and silent paths do not warp.');
  if(!tracks.length)line('input','No tracks yet.','Return to the mixer to add an audio or aux track.');
  for(const t of tracks){const n=g.nodes.get(t.id),label=n.label;
  if(t.type==='vca'){line('control',label+':',t.group==='None'?'No group assigned. This fader carries no audio.':'Controls '+t.group+' at '+db(t.fader)+' dB'+(t.mute?' (muted)':'')+'. No audio passes through it.');continue;}
