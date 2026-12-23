@@ -189,8 +189,8 @@ function loadPreset(key){learnManualView=false;suspended.clear();positions.clear
  if(['folder','vca','submix','dme','parallelfolder'].includes(key)){advanced=true;$('advanced').checked=true;document.querySelectorAll('[data-add=folder],[data-add=vca],.advanced-example').forEach(el=>el.hidden=false);}
  selected=tracks[0]?.id||null;renderMixer();}
 function buildGraph(){
- const nodes=new Map(),edges=[]; const node=(id,type,label,sub='')=>{if(!nodes.has(id))nodes.set(id,{id,type,label,sub,level:0,inLevel:0,rank:0});return id;};
- const edge=(from,to,kind,meta={})=>edges.push({from,to,kind,level:0,...meta});
+ const nodes=new Map(),edges=[]; const node=(id,type,label,sub='')=>{if(!nodes.has(id))nodes.set(id,{id,type,label,sub,level:0,inLevel:0,rank:0,inheritedProcessing:new Map()});return id;};
+ const edge=(from,to,kind,meta={})=>edges.push({from,to,kind,level:0,effects:[],inheritedProcessing:[],localProcessing:[],...meta});
  const bus=p=>node('bus:'+p,'bus',p,'Internal bus');
  const out=p=>node('out:'+p,'out',p===outputs[0]?'Speakers/Headphones':p,p===outputs[0]?p:'Physical output');
  const hw=p=>node('in:'+p,'input',p,'Hardware input');
@@ -216,11 +216,18 @@ function buildGraph(){
   else if(n.type==='master')n.level=input*gain(master.fader);
   else if(['audio','aux','folder'].includes(n.type)){const t=getTrack(id),v=vcaFor(t);if(t.type==='audio'&&t.input==='None')input=signal?.24:0;n.level=t.mute||v?.mute?0:input*gain(visibleFader(t));}
   else n.level=input;
-  for(const e of outgoing.get(id)){if(e.feedback)continue;let level=n.level;if(e.kind==='send'){const t=getTrack(id),s=t.sends[e.send];level=e.broken||s.dest==='None'?0:(s.pre?input:n.level)*gain(s.level);}e.level=level;const dest=nodes.get(e.to);dest.inLevel+=level;dest.rank=Math.max(dest.rank,n.rank+1);indeg.set(e.to,indeg.get(e.to)-1);if(indeg.get(e.to)===0)q.push(e.to);}
+  for(const e of outgoing.get(id)){if(e.feedback)continue;let level=n.level;if(e.kind==='send'){const t=getTrack(id),s=t.sends[e.send];level=e.broken||s.dest==='None'?0:(s.pre?input:n.level)*gain(s.level);}e.level=level;const dest=nodes.get(e.to);dest.inLevel+=level;
+   // Only audio that actually passes this edge contributes processing to its destination.
+   if(level>0&&!e.broken&&!e.control){
+    e.inheritedProcessing=[...n.inheritedProcessing.values()];
+    e.localProcessing=localInsertProcessing(getTrack(id));
+    const combined=[...e.inheritedProcessing,...e.localProcessing];
+    for(const p of combined)dest.inheritedProcessing.set(p.key,p);
+    if(level>1e-7){const present=new Set(combined.map(p=>p.name));e.effects=Object.keys(effectSignatures).filter(name=>present.has(name));}
+   }dest.rank=Math.max(dest.rank,n.rank+1);indeg.set(e.to,indeg.get(e.to)-1);if(indeg.get(e.to)===0)q.push(e.to);}
  }
  // Keep disconnected physical outputs at the right; keep a disconnected master visible.
  let maxRank=Math.max(1,...[...nodes.values()].map(n=>n.rank));for(const n of nodes.values())if(n.type==='out')n.rank=maxRank;
- for(const e of edges)e.effects=edgeEffects(e);
  const dangling=[...nodes.values()].filter(n=>n.type==='bus'&&n.level>0&&!edges.some(e=>e.from===n.id&&!e.feedback&&e.to!=='master')&&!(master.path===n.label&&edges.some(e=>e.from==='master'&&!e.feedback)));
  const silent=tracks.filter(t=>audioTrack(t)&&(t.type!=='audio'||t.input!=='None')&&nodes.get(t.id).inLevel<=0&&signal);
  const disconnected=tracks.filter(t=>audioTrack(t)&&t.output==='None'&&t.sends.every(s=>s.dest==='None'));
@@ -241,8 +248,16 @@ const effectSignatures={
  'Trim':{shape:'stepped line',meaning:'Trim adjusts signal gain.',offset:u=>u<.25?-3:u<.5?0:u<.75?3:0},
  'Limiter':{shape:'flat-topped zigzag',meaning:'A limiter restricts peaks.',offset:u=>5*Math.max(-.65,Math.min(.65,4*Math.abs(u-.5)-1))}
 };
-function activeInserts(t){return (t?.fx||[]).filter(f=>f.on&&effectSignatures[f.name]).map(f=>f.name);}
-function edgeEffects(e){return e.level>1e-7&&!e.feedback&&!e.broken&&!e.control?activeInserts(getTrack(e.from)):[];}
+// Retain insert-instance provenance through branches and sums, but draw each effect type once.
+function localInsertProcessing(t){
+ if(!t||t.type==='vca')return [];
+ return (t.fx||[]).flatMap((f,i)=>f.on&&Object.hasOwn(effectSignatures,f.name)?[{key:t.id+':'+i,trackId:t.id,slot:i,name:f.name}]:[]);
+}
+function processingSources(items){
+ const byTrack=new Map();
+ for(const p of items){if(!byTrack.has(p.trackId))byTrack.set(p.trackId,new Set());byTrack.get(p.trackId).add(p.name);}
+ return [...byTrack].map(([id,names])=>[...names].join(', ')+' on '+(getTrack(id)?.name||'Untitled')).join('; ');
+}
 function warpEffectPath(d,effects){
  effects=effects.filter(name=>name!=='D-Verb');
  if(!effects.length)return d;
@@ -263,8 +278,14 @@ function warpEffectPath(d,effects){
 }
 function effectDescription(e){
  if(!e.effects?.length)return '';
- const t=getTrack(e.from),tap=t.type==='master'?'These inserts are after the Master Fader.':e.kind==='send'?(e.pre?'PRE taps after the inserts but before the channel fader, so the effects are still present.':'POST taps after both the inserts and channel fader.'):'The inserts process audio before the channel fader.';
- return ' Active inserts: '+e.effects.map(name=>name+' ('+effectSignatures[name].shape+'). '+effectSignatures[name].meaning).join(' ')+' '+tap;
+ let detail='';
+ if(e.inheritedProcessing.length)detail+=' Carries previously processed audio: '+processingSources(e.inheritedProcessing)+'. At a sum, these effects may be present on only some of the contributing signals.';
+ if(e.localProcessing.length){
+  const t=getTrack(e.from),tap=t.type==='master'?'These inserts are after the Master Fader.':e.kind==='send'?(e.pre?'PRE taps after the inserts but before the channel fader, so the effects are still present.':'POST taps after both the inserts and channel fader.'):'These inserts process audio before the channel fader.';
+  detail+=' Local inserts: '+[...new Set(e.localProcessing.map(p=>p.name))].map(name=>name+' ('+effectSignatures[name].shape+'). '+effectSignatures[name].meaning).join(' ')+' '+tap;
+ }
+ else if(e.inheritedProcessing.length)detail+=' No new insert processing is added on this path.';
+ return detail;
 }
 
 function drawGraph(g){hideNodeTip();const svg=$('graph'),wrap=$('graphWrap');svg.replaceChildren();const defs=svgEl('defs');for(const [k,c] of Object.entries(C)){const marker=svgEl('marker',{id:'arrow-'+k,viewBox:'0 0 10 10',refX:9,refY:5,markerWidth:5,markerHeight:5,orient:'auto-start-reverse'});marker.append(svgEl('path',{d:'M 0 0 L 10 5 L 0 10 z',fill:c}));defs.append(marker);}svg.append(defs);
@@ -309,7 +330,8 @@ function showNodeTip(el,x,y){if(!isExpanded()||gesture||!lastGraph||!el.isConnec
  if(t&&audioTrack(t)){row('Input',t.input==='None'&&t.type==='audio'?'None (clip playback)':t.input);row('Output',t.output);row('Fader',db(visibleFader(t))+' dB');row('Sends',t.sends.map((s,i)=>s.dest!=='None'?'AB'[i]+': '+s.dest+' ('+(s.pre?'PRE':'POST')+')':s.added?'AB'[i]+': unassigned':null).filter(Boolean).join('; ')||'None');if(t.folder&&t.folder!=='None')row('Folder',getTrack(t.folder)?.name||'None');if(t.group!=='None')row('Group',t.group);if(t.type==='folder')members.push(['Folder members',names(tracks.filter(x=>x.folder===t.id))]);}
  if(n.type==='vca'){row('Group',t.group);row('Fader',db(t.fader)+' dB');row('Mute',t.mute?'On':'Off');members.push(['Controlled tracks',names(tracks.filter(x=>audioTrack(x)&&t.group!=='None'&&x.group===t.group))]);}
  if(n.type==='master'){row('Assigned path',t.path);row('Fader',db(t.fader)+' dB');}
- if(t?.fx&&n.type!=='vca')row('Active inserts',t.fx.filter(f=>f.on&&f.name!=='None').map(f=>f.name).join(', ')||'None');
+ if(t?.fx&&n.type!=='vca')row('Local inserts',localInsertProcessing(t).map(p=>p.name).join(', ')||'None');
+ if(!['vca','broken','input'].includes(n.type))row('Inherited processing',processingSources([...n.inheritedProcessing.values()])||'None');
  if(['bus','input','out','folder','master'].includes(n.type)){if(n.type!=='input')row('Receives from',edgeNames(lastGraph.edges.filter(e=>e.to===n.id&&!e.control)));if(n.type!=='out')row('Feeds',edgeNames(lastGraph.edges.filter(e=>e.from===n.id&&!e.control)));}
  if(n.type==='broken'){const e=lastGraph.edges.find(e=>e.to===n.id);if(e)row('Source track',lastGraph.nodes.get(e.from).label);}
  tip.style.setProperty('--tip-color',nodeColor[n.type]);tip.innerHTML=`<h3>${esc(n.label)}</h3><p>${esc(tipDescriptions[n.type])}</p><dl>${rows.join('')}</dl>${members.map(([k,v])=>`<p class="tip-members"><strong>${esc(k)}:</strong> ${esc(v)}</p>`).join('')}`;tip.hidden=false;el.setAttribute('aria-describedby','nodeTooltip');positionNodeTip(x,y);
@@ -335,7 +357,7 @@ function describeFlow(g){
  const box=$('flowText');box.replaceChildren();
  const line=(kind,label,detail)=>{const div=document.createElement('div');div.className='flow-line';div.style.color=C[kind];const strong=document.createElement('strong');strong.textContent=label+' ';const span=document.createElement('span');span.textContent=detail;div.append(strong,span);box.append(div);};
  const name=id=>g.nodes.get(id).label;
- if(g.edges.some(e=>e.effects?.length))line('input','Reading effect shapes:','Warped or glowing lines mark active inserts on the channel they leave. Multiple inserts combine their visual signatures; reverb adds only a glow. These are visual symbols, not measured waveforms; downstream straight lines can still carry previously processed audio. Bypassed inserts and silent paths do not warp.');
+ if(g.edges.some(e=>e.effects?.length))line('input','Reading effect shapes:','Warped or glowing lines represent processing already present in the flowing audio, including upstream inserts. Buses and faders do not erase processing. When signals sum, the combined path shows the effect types present in any contributing signal; this does not mean every source received every effect. Repeated effect types share one visual signature. Reverb adds only a glow. Shapes are teaching symbols, not measured waveforms. Bypassed inserts add no signature; silent and blocked paths show no effect animation.');
  if(!tracks.length)line('input','No tracks yet.','Return to the mixer to add an audio or aux track.');
  for(const t of tracks){const n=g.nodes.get(t.id),label=n.label;
  if(t.type==='vca'){line('control',label+':',t.group==='None'?'No group assigned. This fader carries no audio.':'Controls '+t.group+' at '+db(t.fader)+' dB'+(t.mute?' (muted)':'')+'. No audio passes through it.');continue;}
@@ -357,7 +379,7 @@ function describeFlow(g){
  if(master.path==='None')line('danger','Master Fader:','No controlled path assigned.');
  for(const n of g.dangling)line('danger',n.label+':','Signal reaches this bus but has no return.');
  const audible=[...g.nodes.values()].filter(n=>n.type==='out'&&n.level>1e-7);
- if(audible.length)for(const n of audible)line('main',n.label+':','Signal reaches the listening output ('+ampdb(n.level).toFixed(1)+' dB estimated).');
+ if(audible.length)for(const n of audible)line('main',n.label+':','Signal reaches the listening output ('+ampdb(n.level).toFixed(1)+' dB estimated).'+(n.inheritedProcessing.size?' Contains processed audio: '+processingSources([...n.inheritedProcessing.values()])+'.':''));
  else line('danger','No audible output.','No test signal reaches a physical output.');
 }
 $('flowToggle').addEventListener('click',()=>{const button=$('flowToggle'),open=button.getAttribute('aria-expanded')==='true';button.setAttribute('aria-expanded',String(!open));$('flowText').hidden=open;});
