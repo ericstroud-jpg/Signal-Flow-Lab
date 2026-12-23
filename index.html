@@ -220,6 +220,7 @@ function buildGraph(){
  }
  // Keep disconnected physical outputs at the right; keep a disconnected master visible.
  let maxRank=Math.max(1,...[...nodes.values()].map(n=>n.rank));for(const n of nodes.values())if(n.type==='out')n.rank=maxRank;
+ for(const e of edges)e.effects=edgeEffects(e);
  const dangling=[...nodes.values()].filter(n=>n.type==='bus'&&n.level>0&&!edges.some(e=>e.from===n.id&&!e.feedback&&e.to!=='master')&&!(master.path===n.label&&edges.some(e=>e.from==='master'&&!e.feedback)));
  const silent=tracks.filter(t=>audioTrack(t)&&(t.type!=='audio'||t.input!=='None')&&nodes.get(t.id).inLevel<=0&&signal);
  const disconnected=tracks.filter(t=>audioTrack(t)&&t.output==='None'&&t.sends.every(s=>s.dest==='None'));
@@ -231,6 +232,40 @@ const NS='http://www.w3.org/2000/svg';
 function svgEl(tag,attrs={},text){const el=document.createElementNS(NS,tag);Object.entries(attrs).forEach(([k,v])=>el.setAttribute(k,String(v)));if(text!==undefined)el.textContent=text;return el;}
 const icons={folder:'M3 6h7l3 3h8v11H3z M3 9h10',vca:'M5 4v16 M2 10h6 M12 6h9 M17 2l4 4-4 4 M12 16h9 M17 12l4 4-4 4',broken:'M5 5l14 14 M19 5L5 19',input:'M5 5h14v14H5z M9 9h.1 M15 9h.1 M12 13v3',audio:'M2 12h4l3-7 4 14 3-7h6',aux:'M3 8h16l-4-4 M19 8l-4 4 M21 16H5l4-4 M5 16l4 4',bus:'M4 5v14 M12 5v14 M20 5v14 M4 12h16 M4 5h4 M12 19h4',master:'M5 4v16 M12 4v16 M19 4v16 M2 9h6 M9 15h6 M16 7h6',out:'M3 9h4l6-5v16l-6-5H3z M16 8q5 4 0 8 M19 5q8 7 0 14'};
 const nodeColor={folder:'#f4d58a',vca:C.control,broken:C.danger,input:C.input,audio:C.input,aux:C.bus,bus:C.bus,master:C.master,out:C.main};
+// Illustrative insert signatures: routing color and audio-level calculations stay unchanged.
+const effectSignatures={
+ 'EQ3 7-Band':{shape:'smooth wave',meaning:'EQ adjusts the balance of frequencies.',offset:u=>5*Math.sin(2*Math.PI*u)},
+ 'Dyn3 Comp':{shape:'rounded, compressed pulses',meaning:'Compression reduces dynamic range.',offset:u=>4*Math.tanh(3*Math.sin(2*Math.PI*u))},
+ 'D-Verb':{shape:'soft ripple with a glow',meaning:'Reverb adds a sense of space and decay.',offset:u=>3*Math.sin(4*Math.PI*u)},
+ 'Delay':{shape:'paired echo bumps',meaning:'Delay adds time-shifted repetitions.',offset:u=>5*Math.exp(-(((u-.22)/.11)**2))+3*Math.exp(-(((u-.57)/.11)**2))},
+ 'Trim':{shape:'stepped line',meaning:'Trim adjusts signal gain.',offset:u=>u<.25?-3:u<.5?0:u<.75?3:0},
+ 'Limiter':{shape:'flat-topped zigzag',meaning:'A limiter restricts peaks.',offset:u=>5*Math.max(-.65,Math.min(.65,4*Math.abs(u-.5)-1))}
+};
+function activeInserts(t){return (t?.fx||[]).filter(f=>f.on&&effectSignatures[f.name]).map(f=>f.name);}
+function edgeEffects(e){return e.level>1e-7&&!e.feedback&&!e.broken&&!e.control?activeInserts(getTrack(e.from)):[];}
+function warpEffectPath(d,effects){
+ if(!effects.length)return d;
+ const probe=svgEl('path',{d});
+ const len=probe.getTotalLength();
+ if(!Number.isFinite(len)||len<2)return d;
+ const count=Math.max(12,Math.min(1600,Math.ceil(len/1.5))),period=Math.min(30,Math.max(12,len/2));
+ const points=[];
+ for(let i=0;i<=count;i++){
+  const dist=len*i/count,p=probe.getPointAtLength(dist);
+  const before=probe.getPointAtLength(Math.max(0,dist-.8)),after=probe.getPointAtLength(Math.min(len,dist+.8));
+  const dx=after.x-before.x,dy=after.y-before.y,norm=Math.hypot(dx,dy)||1;
+  const envelope=Math.min(1,dist/8,(len-dist)/8);
+  const offset=effects.reduce((sum,name,j)=>sum+effectSignatures[name].offset((dist/(period*(1+j*.37))+j*.19)%1),0)*envelope;
+  points.push((i?'L':'M')+(p.x-dy/norm*offset).toFixed(2)+','+(p.y+dx/norm*offset).toFixed(2));
+ }
+ return points.join(' ');
+}
+function effectDescription(e){
+ if(!e.effects?.length)return '';
+ const t=getTrack(e.from),tap=t.type==='master'?'These inserts are after the Master Fader.':e.kind==='send'?(e.pre?'PRE taps after the inserts but before the channel fader, so the effects are still present.':'POST taps after both the inserts and channel fader.'):'The inserts process audio before the channel fader.';
+ return ' Active inserts: '+e.effects.map(name=>name+' ('+effectSignatures[name].shape+'). '+effectSignatures[name].meaning).join(' ')+' '+tap;
+}
+
 function drawGraph(g){hideNodeTip();const svg=$('graph'),wrap=$('graphWrap');svg.replaceChildren();const defs=svgEl('defs');for(const [k,c] of Object.entries(C)){const marker=svgEl('marker',{id:'arrow-'+k,viewBox:'0 0 10 10',refX:9,refY:5,markerWidth:5,markerHeight:5,orient:'auto-start-reverse'});marker.append(svgEl('path',{d:'M 0 0 L 10 5 L 0 10 z',fill:c}));defs.append(marker);}svg.append(defs);
  const ranks=Array.from({length:g.maxRank+1},()=>[]);for(const n of g.nodes.values())ranks[n.rank].push(n);
  const order=new Map(tracks.map((t,i)=>[t.id,i]));ranks.forEach(r=>r.sort((a,b)=>(order.get(a.id)??999)-(order.get(b.id)??999)));
@@ -244,7 +279,7 @@ function drawGraph(g){hideNodeTip();const svg=$('graph'),wrap=$('graphWrap');svg
   else if(x2>x1){const mid=(x1+x2)/2;d=`M${x1},${y1} C${mid},${y1} ${mid},${y2} ${x2},${y2}`;}
   else {const bend=Math.min(H-7,Math.max(y1,y2)+30+Math.abs(off));d=`M${x1},${y1} C${x1+25},${y1} ${x1+25},${bend} ${x1},${bend} L${x2-16},${bend} Q${x2-16},${y2} ${x2},${y2}`;}
   if(positions.has(a.id)||positions.has(b.id)){const geo=freeEdge(a,b,off);d=geo.d;x1=geo.x1;x2=geo.x2;y1=geo.y1;y2=geo.y2;lane=null;}
-  const kind=e.feedback||e.broken?'danger':e.kind,color=C[kind],active=e.level>1e-7&&!e.feedback;const path=svgEl('path',{d,stroke:color,class:`edge ${e.kind==='send'?'send':''} ${e.control?'control':''} ${active?'active':''} ${e.feedback||e.broken?'feedback':''}`,...(e.broken?{}:{'marker-end':`url(#arrow-${kind})`}),...(active?{style:`stroke-width:${1.5+Math.max(0,Math.min(3,(ampdb(e.level)+60)/60*3))}`}:{})});path.append(svgEl('title',{},`${a.label} → ${b.label} · ${e.feedback?'Feedback blocked':e.broken?'Unassigned send — signal blocked':e.control?'VCA control (no audio)':e.kind==='send'?'Send '+e.label:e.kind} · ${e.control?'group gain / mute':active?ampdb(e.level).toFixed(1)+' dB':'no signal'}`));edgeGroup.append(path);e.pathEl=path;e.off=off;
+  const kind=e.feedback||e.broken?'danger':e.kind,color=C[kind],active=e.level>1e-7&&!e.feedback;d=warpEffectPath(d,e.effects||[]);const path=svgEl('path',{d,stroke:color,class:`edge ${e.kind==='send'?'send':''} ${e.control?'control':''} ${active?'active':''} ${e.feedback||e.broken?'feedback':''}`,...(e.broken?{}:{'marker-end':`url(#arrow-${kind})`}),...(active?{style:`stroke-width:${1.5+Math.max(0,Math.min(3,(ampdb(e.level)+60)/60*3))}`}:{})});if(e.effects?.length){path.setAttribute('data-effects',e.effects.join(', '));if(e.effects.includes('D-Verb'))path.style.filter='drop-shadow(0 0 4px '+color+') drop-shadow(0 0 2px '+color+')';}path.append(svgEl('title',{},`${a.label} → ${b.label} · ${e.feedback?'Feedback blocked':e.broken?'Unassigned send — signal blocked':e.control?'VCA control (no audio)':e.kind==='send'?'Send '+e.label:e.kind} · ${e.control?'group gain / mute':active?ampdb(e.level).toFixed(1)+' dB':'no signal'}`));edgeGroup.append(path);e.pathEl=path;e.off=off;
   if(active){e.pulseEl=svgEl('path',{d,stroke:'#ffffff',class:'pulse'});edgeGroup.append(e.pulseEl);}
   if(e.label||e.feedback||jump){const lx=(x1+x2)/2,ly=lane!==null?lane-4:(y1+y2)/2-7;const label=e.feedback?'LOOP':e.label||({main:'MAIN',input:'INPUT',bus:'BUS',master:'MASTER'}[e.kind]||'');e.labelEl=svgEl('text',{x:lx,y:ly,'text-anchor':'middle',fill:color,'font-size':9,'font-weight':750,stroke:'#161d26','stroke-width':3,'paint-order':'stroke'},label);edgeGroup.append(e.labelEl);}
  }
@@ -262,7 +297,7 @@ function freeEdge(a,b,off=0){
  else{const dir=dy>=0?1:-1;x1=a.x+75+off;x2=b.x+75+off;y1=a.y+(dir>0?53:0);y2=b.y+(dir>0?0:53);const bend=Math.max(25,Math.abs(y2-y1)*.5);c1y=y1+dir*bend;c2y=y2-dir*bend;c1x=x1;c2x=x2;}
  return {x1,y1,x2,y2,d:`M${x1},${y1} C${c1x},${c1y} ${c2x},${c2y} ${x2},${y2}`};
 }
-function moveNode(id,x,y){const n=lastGraph.nodes.get(id);if(!n)return;positions.set(id,{x,y});n.x=x;n.y=y;n.el.setAttribute('transform',`translate(${x} ${y})`);for(const e of lastGraph.edges){if(e.from!==id&&e.to!==id)continue;const g=freeEdge(lastGraph.nodes.get(e.from),lastGraph.nodes.get(e.to),e.off);e.pathEl.setAttribute('d',g.d);e.pulseEl?.setAttribute('d',g.d);if(e.labelEl){e.labelEl.setAttribute('x',(g.x1+g.x2)/2);e.labelEl.setAttribute('y',(g.y1+g.y2)/2-7);}}}
+function moveNode(id,x,y){const n=lastGraph.nodes.get(id);if(!n)return;positions.set(id,{x,y});n.x=x;n.y=y;n.el.setAttribute('transform',`translate(${x} ${y})`);for(const e of lastGraph.edges){if(e.from!==id&&e.to!==id)continue;const g=freeEdge(lastGraph.nodes.get(e.from),lastGraph.nodes.get(e.to),e.off);const d=warpEffectPath(g.d,e.effects||[]);e.pathEl.setAttribute('d',d);e.pulseEl?.setAttribute('d',d);if(e.labelEl){e.labelEl.setAttribute('x',(g.x1+g.x2)/2);e.labelEl.setAttribute('y',(g.y1+g.y2)/2-7);}}}
 const graphWrap=$('graphWrap');
 
 const tipDescriptions={audio:'Plays recorded audio or receives an assigned input. Inserts process the signal before the channel fader; sends branch off the signal path.',aux:'Receives live audio from an input or bus. Often used for effects returns, submixes and shared processing.',folder:'Combines track organization with an audio summing channel. Membership alone does not route audio: signals must be assigned to its input bus.',vca:'Controls the faders and mute state of an assigned mix group. No audio passes through a VCA.',master:'Controls the summed audio level on its assigned output or bus. Its inserts are post-fader.',bus:'An internal signal path that sums audio from assigned track outputs and sends, and feeds tracks listening to that bus.',input:'A physical interface input that supplies live audio to assigned tracks.',out:'A physical interface output that delivers audio to monitoring or other external equipment.',broken:'This send has no destination. No audio can pass until a bus or output is assigned.'};
@@ -299,6 +334,7 @@ function describeFlow(g){
  const box=$('flowText');box.replaceChildren();
  const line=(kind,label,detail)=>{const div=document.createElement('div');div.className='flow-line';div.style.color=C[kind];const strong=document.createElement('strong');strong.textContent=label+' ';const span=document.createElement('span');span.textContent=detail;div.append(strong,span);box.append(div);};
  const name=id=>g.nodes.get(id).label;
+ if(g.edges.some(e=>e.effects?.length))line('input','Reading effect shapes:','Each warped line marks active inserts on the channel it leaves. Multiple inserts combine their shapes. These are visual symbols, not measured waveforms; downstream straight lines can still carry previously processed audio. Bypassed inserts and silent paths do not warp.');
  if(!tracks.length)line('input','No tracks yet.','Return to the mixer to add an audio or aux track.');
  for(const t of tracks){const n=g.nodes.get(t.id),label=n.label;
  if(t.type==='vca'){line('control',label+':',t.group==='None'?'No group assigned. This fader carries no audio.':'Controls '+t.group+' at '+db(t.fader)+' dB'+(t.mute?' (muted)':'')+'. No audio passes through it.');continue;}
@@ -313,9 +349,9 @@ function describeFlow(g){
  if(e.feedback){line('danger','Feedback blocked:',a+' → '+b+'.');continue;}
  if(e.broken){line('danger',a+' send '+ 'AB'[e.send]+':','No destination assigned; signal cannot pass.');continue;}
  const state=active?'Signal flows':'No signal';
- if(e.kind==='send')line('send',a+' · Send '+e.label+':',state+' to '+b+'. '+(e.pre?'Tapped before the channel fader.':'Follows the channel fader.'));
- else if(e.kind==='master')line('master',a+' → '+b+':',state+'. Master Fader controls the summed signal on '+master.path+'.');
- else line(e.kind,a+' → '+b+':',state+(e.kind==='bus'?' from the internal bus.':'.'));
+ if(e.kind==='send')line('send',a+' · Send '+e.label+':',state+' to '+b+'. '+(e.pre?'Tapped before the channel fader.':'Follows the channel fader.')+effectDescription(e));
+ else if(e.kind==='master')line('master',a+' → '+b+':',state+'. Master Fader controls the summed signal on '+master.path+'.'+effectDescription(e));
+ else line(e.kind,a+' → '+b+':',state+(e.kind==='bus'?' from the internal bus.':'.')+effectDescription(e));
  }
  if(master.path==='None')line('danger','Master Fader:','No controlled path assigned.');
  for(const n of g.dangling)line('danger',n.label+':','Signal reaches this bus but has no return.');
